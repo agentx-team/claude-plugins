@@ -43,12 +43,28 @@ function binding() {
   catch { return null }
 }
 
+// MCP 2026-07-28 removed the initialize handshake: the protocol is stateless,
+// so every request declares its own version and capabilities in params._meta
+// (protocolVersion and clientCapabilities are both REQUIRED), and Streamable
+// HTTP mirrors method/name into headers, which the server validates against
+// the body (-32020 HeaderMismatch on any divergence).
+const MCP_VERSION = '2026-07-28'
+const MCP_META = {
+  'io.modelcontextprotocol/protocolVersion': MCP_VERSION,
+  'io.modelcontextprotocol/clientCapabilities': {},
+  'io.modelcontextprotocol/clientInfo': { name: 'bot-channel', version: '1.0.0' },
+}
+
 async function callBot(tool, args) {
   const headers = {
     Authorization: `Bearer ${process.env.BOT_API_KEY || ''}`,
     'X-Config': XCONFIG,
     'Content-Type': 'application/json',
-    Accept: 'application/json',
+    // Both types: the server picks JSON or SSE per request.
+    Accept: 'application/json, text/event-stream',
+    'MCP-Protocol-Version': MCP_VERSION,
+    'Mcp-Method': 'tools/call',
+    'Mcp-Name': tool,
   }
   if (process.env.BOT_ORG_ID) headers['X-Org-Id'] = process.env.BOT_ORG_ID
   const res = await fetch(URL, {
@@ -56,12 +72,22 @@ async function callBot(tool, args) {
     headers,
     body: JSON.stringify({
       jsonrpc: '2.0', id: 1, method: 'tools/call',
-      params: { name: tool, arguments: args },
+      params: { name: tool, arguments: args, _meta: MCP_META },
     }),
     signal: AbortSignal.timeout(10_000),
   })
-  const j = await res.json()
-  return j.result?.structuredContent ?? null
+  const j = (res.headers.get('content-type') || '').includes('text/event-stream')
+    ? parseSse(await res.text())
+    : await res.json()
+  return j?.result?.structuredContent ?? null
+}
+
+// An SSE response carries the JSON-RPC message in `data:` lines — the last one
+// is the response, earlier ones are progress notifications we don't use.
+function parseSse(text) {
+  const last = text.split(/\r?\n/).filter(l => l.startsWith('data:')).pop()
+  if (!last) return null
+  try { return JSON.parse(last.slice(5).trim()) } catch { return null }
 }
 
 const mcp = new Server(

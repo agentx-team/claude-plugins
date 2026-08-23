@@ -67,21 +67,49 @@ Stop hook    ──curl bot_send──────►  查 binding[sid] → 发�
 
 ## 2. MCP 协议表面
 
-标准 MCP，三个方法即可：
+协议版本：**`2026-07-28`**（Streamable HTTP）。该修订版是**无状态**的，相比 `2025-06-18` 有两处破坏性变更，客户端必须照做：
 
-### 2.1 `initialize`
-返回 server 能力。本服务只需 `tools`。
-```json
-{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"bot-chat-plugin","version":"1.0.0"}}}
-```
+1. **`initialize` 握手已被移除**，不存在版本协商往返。每个请求在 `params._meta` 里自带版本与能力：
+
+   | `_meta` key | 必填 | 说明 |
+   |---|---|---|
+   | `io.modelcontextprotocol/protocolVersion` | ✅ | 本次请求的协议版本，如 `"2026-07-28"` |
+   | `io.modelcontextprotocol/clientCapabilities` | ✅ | 客户端能力；无特殊能力传 `{}` |
+   | `io.modelcontextprotocol/clientInfo` | 否（SHOULD） | 客户端名称/版本，仅用于展示与日志，**不可用于安全决策** |
+
+   缺任一必填字段 → `400` + JSON-RPC `-32602`。服务端不支持该版本 → `400` + `-32022`，`data.supported` 列出可用版本。
+
+2. **部分 body 字段必须镜像到 HTTP header**，服务端会校验 header 与 body 一致，不一致或缺失 → `400` + `-32020`（`HeaderMismatch`）：
+
+   | Header | 取值 | 适用 |
+   |---|---|---|
+   | `MCP-Protocol-Version` | `= _meta."io.modelcontextprotocol/protocolVersion"` | 所有请求 |
+   | `Mcp-Method` | `= .method` | 所有请求 |
+   | `Mcp-Name` | `= .params.name` / `.params.uri` | `tools/call`、`resources/read`、`prompts/get` |
+
+   `Accept` 必须同时列出 `application/json` 与 `text/event-stream`——服务端按请求自行选择返回单个 JSON 对象或 SSE 流；SSE 情况下 JSON-RPC 消息在 `data:` 行里，最后一条是响应。
+
+> 旧版遗留：`Mcp-Session-Id`、GET 常驻 SSE 流、`Last-Event-ID` 续传在本修订版中均已取消。
+
+### 2.1 `server/discover`
+服务端**必须**实现。客户端可选调用，用于提前获知服务端支持的协议版本与能力；也可以直接发业务请求，靠 `-32022` 兜回。
 
 ### 2.2 `tools/list`
 返回下方所有工具的 schema。
 
 ### 2.3 `tools/call`
 ```json
-{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"<tool>","arguments":{...}}}
+{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{
+  "name":"<tool>",
+  "arguments":{...},
+  "_meta":{
+    "io.modelcontextprotocol/protocolVersion":"2026-07-28",
+    "io.modelcontextprotocol/clientCapabilities":{},
+    "io.modelcontextprotocol/clientInfo":{"name":"bot-chat-plugin","version":"1.0.0"}
+  }
+}}
 ```
+配套 header：`MCP-Protocol-Version: 2026-07-28`、`Mcp-Method: tools/call`、`Mcp-Name: <tool>`。
 统一响应格式：
 ```json
 {"jsonrpc":"2.0","id":2,"result":{
@@ -222,7 +250,9 @@ Stop hook    ──curl bot_send──────►  查 binding[sid] → 发�
 
 ## 7. 服务端实现清单（TL;DR）
 
-- [ ] MCP HTTP：`initialize` / `tools/list` / `tools/call`
+- [ ] MCP HTTP（`2026-07-28`）：`server/discover` / `tools/list` / `tools/call`
+- [ ] 校验每请求 `_meta` 必填项（`protocolVersion` / `clientCapabilities`），缺失 → `-32602`
+- [ ] 校验 header 与 body 一致（`MCP-Protocol-Version` / `Mcp-Method` / `Mcp-Name`），不一致 → `-32020`
 - [ ] 解析 `Authorization` + `X-Config`（`targetUserId`,`requireMention`）
 - [ ] 绑定表（键 `session_id`），bind 时先解绑+leave 旧 room
 - [ ] `bot_bind` / `bot_unbind` / `bot_status` / `bot_send`（+可选 `bot_receive`）
