@@ -2,13 +2,22 @@
   "schema": 1,
   "rooms": [
     {
-      "botSid": "acp-feabffbf-0f0e-47a2-96f1-8d3dbef0bfe4",
+      "botSid": "acp-7fa159cc-dfa4-45b5-ba36-b9a12813eaf5",
       "roomName": "acp-chat",
-      "cwd": "/home/core/Workspace/projects/acp",
+      "cwd": "/home/core/Workspace/projects/research",
       "control": true,
-      "acpSessionId": "sess_55f95571-d7fa-4034-b7b6-3d43c121786b",
-      "since": "1784209454198164528",
-      "createdAt": "2026-07-16T13:29:46.168Z"
+      "acpSessionId": "sess_cc51391f-80e1-43a3-afea-583fb742a86a",
+      "since": "1785318933927438788",
+      "createdAt": "2026-07-29T06:42:55.778Z"
+    },
+    {
+      "botSid": "acp-efa79aa1-428d-4c4d-b92a-c7636ce6bd52",
+      "roomName": "debug",
+      "cwd": "/home/core/Workspace/projects/debug",
+      "control": false,
+      "acpSessionId": "sess_ded26fa9-9704-4d20-9188-c5e41df8f68d",
+      "since": "1785363330742722725",
+      "createdAt": "2026-07-29T09:54:12.404Z"
     }
   ]
 }

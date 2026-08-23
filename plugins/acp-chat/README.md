@@ -47,9 +47,33 @@ Nothing is lost across a restart. Three identifiers are persisted per room in
 
 On boot the daemon reloads the store, `session/load`s each ACP session,
 verifies each bot binding still resolves (re-binding under the **same** handle
-only if it vanished), and resumes polling. **Room ids, ACP sessions, and
-bindings all persist.** If kiro pruned a session from disk, a fresh ACP session
-is minted while keeping the same room + binding.
+only if it vanished), and resumes polling. **Room ids and ACP sessions always
+persist.** If kiro pruned a session from disk, a fresh ACP session is minted
+while keeping the same room + binding.
+
+### If a server-side binding vanishes, you get a NEW room
+
+The IM room survives a restart only while the **server** still holds the binding
+row for `botSid`. The server keys a delivery room by `(botId, session_id)` and
+reuses the room only when that row exists; with the row gone, a re-bind under
+the same handle makes it **mint a brand-new room** (AgentX
+`internal/imbot/mcp_bindings.go` `McpBind`: `existing == nil` → `createRoom`).
+The old same-named room is then **orphaned** — it has no delivery binding, so
+`mcpHandleInbound` declines it and the server routes anything typed there to the
+AgentX agent, which replies:
+
+```
+Error: no project configured for this channel -- set up a project mapping first
+```
+
+**That error means "wrong room", not "missing project".** Configuring a project
+mapping would point the dead room at an AgentX project agent, not at acp-chat.
+The fix is to chat in the new room. acp-chat makes this unmissable:
+
+- `start` prints a ⚠️ block naming every room the server re-created.
+- the daemon posts a ♻️ notice **into the new room** explaining the swap.
+- `status` shows each room's live `binding=bound | NOT BOUND` (needs
+  `BOT_ID`/`BOT_API_KEY`), so a dead room is visible before you type in it.
 
 ## Multi-room delivery (server dependency)
 

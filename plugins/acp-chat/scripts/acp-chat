@@ -1,0 +1,2 @@
+#!/usr/bin/env bash
+exec /home/core/Workspace/projects/claude-plugins/plugins/acp-chat/scripts/acp.sh restart "$@" 

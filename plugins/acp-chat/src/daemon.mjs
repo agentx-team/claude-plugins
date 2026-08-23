@@ -9,8 +9,10 @@
 //
 // Restart recovery (kiro OR daemon restart): on boot we reload the store and,
 // for every persisted room, session/load its durable ACP session and resume
-// polling the same botSid (which the bot server still has bound). Nothing is
-// re-created, so room ids / ACP sessions / bindings are all preserved.
+// polling the same botSid. Room ids and ACP sessions are always preserved.
+// The IM room survives too AS LONG AS the server still holds the binding row;
+// if that row vanished, a re-bind under the same handle makes the server mint a
+// FRESH room and the old one is orphaned (see _recover for the consequences).
 import { appendFileSync, mkdirSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { cfg, assertConfigured } from './config.mjs'
@@ -74,10 +76,37 @@ export class Daemon {
       }
       // Verify the bot binding still resolves; if not, re-bind under the SAME
       // botSid so the handle (our "room id") is preserved.
+      //
+      // IMPORTANT: preserving the handle does NOT preserve the IM room. The
+      // server keys a delivery room by (botId, session_id) and only reuses the
+      // room when that binding ROW still exists; with the row gone it mints a
+      // BRAND-NEW room (agentx internal/imbot/mcp_bindings.go McpBind:
+      // `existing == nil` → `runner.createRoom`). The old room is then
+      // orphaned: it has no delivery binding, so mcpHandleInbound declines it
+      // and the server routes anything typed there to the AgentX agent, which
+      // answers "no project configured for this channel — set up a project
+      // mapping first". That error means "you are typing in the dead room",
+      // NOT that acp-chat needs a project. So announce the swap in the NEW
+      // room, which is the only one that can now reach the agent.
       const st = await bot.status(r.botSid)
       if (!st?.bound) {
-        this.log(`binding missing for ${r.roomName}; re-binding under same handle`)
-        await bot.bind(r.botSid, r.roomName)
+        this.log(`binding missing for ${r.roomName}; re-binding under same handle (server mints a FRESH room)`)
+        const b = await bot.bind(r.botSid, r.roomName)
+        if (!b?.ok) {
+          rt.unbound = true
+          this.log(`re-bind FAILED for ${r.roomName}: ${b?.reason || 'unknown'} — room can neither send nor receive`)
+          continue
+        }
+        rt.freshRoom = true
+        this.log(`re-bound ${r.roomName}: this is a NEW IM room; the previous one is orphaned`)
+        await bot.send(r.botSid, [
+          `♻️ Room "${r.roomName}" was re-created (the server-side binding had expired).`,
+          '',
+          '**Talk in THIS room.** The older room with the same name is orphaned — it',
+          'has no delivery binding, so anything typed there goes to the AgentX agent',
+          'and comes back as "no project configured for this channel". That message',
+          'is a wrong-room signal, not something to fix with a project mapping.',
+        ].join('\n'))
       }
     }
   }
@@ -128,8 +157,26 @@ export class Daemon {
       let r
       try { r = await bot.receive(rt.botSid, rt.since) }
       catch (e) { this.log(`receive failed for ${rt.roomName}: ${e.message}`); continue }
+      // reason:"not_bound" means the SERVER dropped this room's delivery
+      // binding while we were running. The IM room you see is now orphaned:
+      // messages typed there fall through to the AgentX agent and come back as
+      // "no project configured for this channel". Log it once so the cause is
+      // visible instead of silently receiving nothing forever.
+      if (r?.ok === false && r.reason === 'not_bound') {
+        if (!rt.warnedUnbound) {
+          rt.warnedUnbound = true
+          this.log(`⚠️ ${rt.roomName} lost its server binding while running — that room can no longer receive. Restart to re-bind (a FRESH room will be created).`)
+        }
+        continue
+      }
+      rt.warnedUnbound = false
       if (r?.next_since) { rt.since = r.next_since; store.setSince(rt.botSid, r.next_since) }
-      for (const m of (r?.messages || [])) await this._onMessage(rt, m.text)
+      for (const m of (r?.messages || [])) {
+        // Log every inbound message. Without this there is no way to tell
+        // "the daemon never saw it" (wrong room) from "the turn failed".
+        this.log(`◀ ${rt.roomName}: ${JSON.stringify(String(m.text ?? '').slice(0, 120))}`)
+        await this._onMessage(rt, m.text)
+      }
     }
   }
 
@@ -210,7 +257,12 @@ export class Daemon {
   _flush(rt) {
     const out = rt.accum.trim()
     rt.accum = ''
-    if (out) bot.send(rt.botSid, out)
+    if (out) {
+      this.log(`▶ ${rt.roomName}: replying ${out.length} char(s)`)
+      bot.send(rt.botSid, out)
+    } else {
+      this.log(`▶ ${rt.roomName}: turn produced no text`)
+    }
   }
 
   // ── ACP stream → accumulate agent text per room ───────────────────────────

@@ -3,7 +3,7 @@
 // natively — session/new returns a sessionId used to tag every later call).
 //
 // Responsibilities:
-//   - spawn kiro-cli acp --agent-engine <v3> --model <…> --trust-all-tools
+//   - spawn kiro-cli acp --agent-engine v3 (v3 takes no extra launch flags)
 //   - initialize handshake
 //   - answer host-mediated auth: `_kiro/auth/getAccessToken` (token-cmd hook)
 //   - auto-approve `session/request_permission` (we run --trust-all-tools, but
@@ -17,13 +17,18 @@ import { spawn, execFile } from 'node:child_process'
 import { readFile } from 'node:fs/promises'
 import { cfg } from './config.mjs'
 
-// The kiro ACP launch command is fixed. To change the binary, engine, or model,
-// edit these constants directly (no env vars).
+// The kiro ACP launch command is fixed. To change the binary or engine, edit
+// these constants directly (no env vars).
 //   engine v3 = kiro's newest agent engine (v1/v2/v3; v2 is kiro's own default).
-//   claude-sonnet-5 = 1M-context Sonnet 5. Per-session model can still be
-//   changed at runtime via ACP session/set_model.
+//
+// NOTE: --agent-engine=v3 REJECTS --model, --agent and --trust-all-tools (they
+// are v1/v2-only; `acp --help` still lists them, but passing any of them with
+// v3 makes kiro exit(2) with "the following arguments are not supported with
+// --agent-engine=v3", which killed the daemon at startup). So v3 is launched
+// bare: the model comes from kiro's own default, and tool approval is handled
+// by our `session/request_permission` auto-answer below instead of the flag.
 const KIRO_BIN = 'kiro-cli'
-const KIRO_ARGS = ['--v3', 'acp', '--agent-engine', 'v3', '--model', 'claude-sonnet-5', '--trust-all-tools']
+const KIRO_ARGS = ['--v3', 'acp', '--agent-engine', 'v3']
 
 export class AcpClient {
   constructor({ onUpdate, log = () => {} }) {
@@ -111,8 +116,16 @@ export class AcpClient {
       return
     }
     if (m.method === 'session/request_permission') {
-      const opt = m.params?.options?.find(o => /allow|accept|yes/i.test(o.optionId || o.name || ''))
-        || m.params?.options?.[0]
+      // This is the ONLY tool-approval path now: --agent-engine=v3 refuses
+      // --trust-all-tools, so nothing auto-approves upstream of us. Prefer an
+      // "always" option (allow_always / allow-all) so a tool asks once per
+      // session rather than once per call; fall back to any allow, then to the
+      // first option offered.
+      const opts = m.params?.options ?? []
+      const key = o => `${o.optionId || ''} ${o.name || ''}`
+      const opt = opts.find(o => /allow|accept|yes/i.test(key(o)) && /always|all/i.test(key(o)))
+        || opts.find(o => /allow|accept|yes/i.test(key(o)))
+        || opts[0]
       this._respond(m.id, { outcome: { outcome: 'selected', optionId: opt?.optionId || 'allow' } })
       return
     }
