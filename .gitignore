@@ -219,3 +219,10 @@ __marimo__/
 node_modules/
 refer/
 package-lock.json
+
+# Workspace baseline: local secrets, caches and patch leftovers
+.env.local
+.DS_Store
+*.orig
+*.rej
+.playwright-cli/
